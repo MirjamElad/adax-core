@@ -901,3 +901,117 @@ describe("adax's when not tracking changes", () => {
     expect(readTrigger_4).toHaveBeenLastCalledWith({data: { color: 'blue', counter: 0}, prevData: { color: 'blue', counter: 0}, version: 1, writeFn: incrementCounterByTeam, writeParamsObj: {team: 'right'}});
   });
 });
+describe("adax with rules that mention unsubscribed queries", () => {
+  let stores: { kernel: KernelStore };
+  beforeEach(() => { resetStore(); stores = { kernel: new KernelStore() }; });
+  afterEach(() => resetStore());
+
+  const M = incrementCounterByTeam;
+  const listen = (queryFn: (params: any) => any, paramsObj?: any) => {
+    const readTrigger = jest.fn();
+    const { on, off } = subscribe(readTrigger, queryFn, paramsObj, {}, stores);
+    on();
+    return { readTrigger, off };
+  };
+  const triggerM = () => trigger(M, {team: 'right'}, stores);
+
+  it("a query NOT in any rule fires when the trigger's rules mention an unsubscribed query", () => {
+    addRule({writeFn: M, queryFn: getCounterByTeam}, stores);
+    addRule({writeFn: M, queryFn: getByTeam}, stores);
+    const q1 = listen(getCounterByTeam, {team: 'right'});
+    const q3 = listen(aggregateCounters);
+    triggerM();
+    expect(q1.readTrigger).toHaveBeenCalledTimes(1);
+    expect(q3.readTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query NOT in any rule fires when ANOTHER writeFn's rules mention an unsubscribed query", () => {
+    addRule({writeFn: M, queryFn: getCounterByTeam}, stores);
+    addRule({writeFn: decrementCounterByTeam, queryFn: getByTeam}, stores);
+    listen(getCounterByTeam, {team: 'right'});
+    const q3 = listen(aggregateCounters);
+    triggerM();
+    expect(q3.readTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query NOT in any rule fires after a query in rules has been unsubscribed", () => {
+    addRule({writeFn: M, queryFn: getCounterByTeam}, stores);
+    addRule({writeFn: M, queryFn: getByTeam}, stores);
+    listen(getCounterByTeam, {team: 'right'});
+    const q2 = listen(getByTeam, {team: 'right'});
+    const q3 = listen(aggregateCounters);
+    q2.off();
+    triggerM();
+    expect(q2.readTrigger).not.toHaveBeenCalled();
+    expect(q3.readTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query NOT in any rule keeps firing as rules are removed one by one then cleared", () => {
+    addRule({writeFn: M, queryFn: getCounterByTeam}, stores);
+    addRule({writeFn: M, queryFn: getByTeam}, stores);
+    listen(getCounterByTeam, {team: 'right'});
+    const q3 = listen(aggregateCounters);
+    triggerM();
+    expect(q3.readTrigger).toHaveBeenCalledTimes(1);
+    removeRule({writeFn: M, queryFn: getByTeam}, stores);
+    triggerM();
+    expect(q3.readTrigger).toHaveBeenCalledTimes(2);
+    removeRule({writeFn: M, queryFn: getCounterByTeam}, stores);
+    triggerM();
+    expect(q3.readTrigger).toHaveBeenCalledTimes(3);
+    addRule({writeFn: M, queryFn: getByTeam}, stores);
+    clearAllRules(stores);
+    triggerM();
+    expect(q3.readTrigger).toHaveBeenCalledTimes(4);
+  });
+
+  it("a writeFn with NO rules still considers every subscribed query", () => {
+    addRule({writeFn: decrementCounterByTeam, queryFn: getCounterByTeam}, stores);
+    addRule({writeFn: decrementCounterByTeam, queryFn: getByTeam}, stores);
+    const q1 = listen(getCounterByTeam, {team: 'right'});
+    const q3 = listen(aggregateCounters);
+    triggerM();
+    expect(q1.readTrigger).toHaveBeenCalledTimes(1);
+    expect(q3.readTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query in the writeFn's rules fires even if its result did not change", () => {
+    addRule({writeFn: M, queryFn: getCounterByTeam}, stores);
+    addRule({writeFn: M, queryFn: getByTeam}, stores);
+    const q1 = listen(getCounterByTeam, {team: 'left'});
+    triggerM();
+    expect(q1.readTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query only in ANOTHER writeFn's rules is not re-run", () => {
+    const queryOfOtherRule = jest.fn(aggregateCounters);
+    addRule({writeFn: M, queryFn: getCounterByTeam}, stores);
+    addRule({writeFn: decrementCounterByTeam, queryFn: queryOfOtherRule}, stores);
+    listen(getCounterByTeam, {team: 'right'});
+    const q = listen(queryOfOtherRule);
+    queryOfOtherRule.mockClear();
+    triggerM();
+    expect(queryOfOtherRule).not.toHaveBeenCalled();
+    expect(q.readTrigger).not.toHaveBeenCalled();
+  });
+
+  it("skip functions still skip queries in rules", () => {
+    addRule({writeFn: M, queryFn: getCounterByTeam, skip: () => true}, stores);
+    const q1 = listen(getCounterByTeam, {team: 'right'});
+    const q3 = listen(aggregateCounters);
+    const q4 = listen(getAll);
+    triggerM();
+    expect(q1.readTrigger).not.toHaveBeenCalled();
+    expect(q3.readTrigger).toHaveBeenCalledTimes(1);
+    expect(q4.readTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query NOT in any rule fires only if its result changed", () => {
+    addRule({writeFn: M, queryFn: getByTeam}, stores);
+    const unchanged = listen(getCounterByTeam, {team: 'left'});
+    const changed = listen(aggregateCounters);
+    triggerM();
+    expect(unchanged.readTrigger).not.toHaveBeenCalled();
+    expect(changed.readTrigger).toHaveBeenCalledTimes(1);
+  });
+});

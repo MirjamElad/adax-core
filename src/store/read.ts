@@ -106,14 +106,14 @@ export const  getQueryPlan = <FnType extends (x: any) => void>({writeFn, writePa
           addQueryToPlan(stores, queryPlan, dataComputationCallBacks, viewsTriggeringCallBacks, writeParamsObj, queryFn, writeFn, true, skip);
         });
       }
-      if (stores.kernel.queries.size > stores.kernel.reverseRules.size) { // collect all queries NOT in any rule
-        stores.kernel.queries.forEach((_, queryFn) => {
-          if (!stores.kernel.reverseRules.has(queryFn)) {
-            // run all queryFn that belong to NO rule
-            addQueryToPlan(stores, queryPlan, dataComputationCallBacks, viewsTriggeringCallBacks, writeParamsObj, queryFn, writeFn);
-          }          
-        });        
-      }
+      // collect all queries NOT in any rule. No size shortcut here: reverseRules also
+      // holds unsubscribed queries, so comparing sizes would miss subscribed ones.
+      stores.kernel.queries.forEach((_, queryFn) => {
+        if (!stores.kernel.reverseRules.has(queryFn)) {
+          // run all queryFn that belong to NO rule
+          addQueryToPlan(stores, queryPlan, dataComputationCallBacks, viewsTriggeringCallBacks, writeParamsObj, queryFn, writeFn);
+        }
+      });
     } else if (!isInternal(writeFn)) { // runAllQueries || writeFn has no rules (and not internal) => collect all queryFn
       stores.kernel.queries.forEach((_, queryFn) => {
         addQueryToPlan(stores, queryPlan, dataComputationCallBacks, viewsTriggeringCallBacks, writeParamsObj, queryFn, writeFn);
