@@ -84,10 +84,11 @@ export const deepEqual = (obj1: any, obj2: any, skipHeavyComputations: boolean =
     // seen entry even though the two objects are structurally equal.
     if (o1 instanceof Set && o2 instanceof Set) {
       if (o1.size !== o2.size) return false;
+      const candidates = Array.from(o2);
       for (const value of o1) {
-        if (!Array.from(o2).some(item => deepEqual(value, item, skipHeavyComputations))) {
-          return false;
-        }
+        const index = candidates.findIndex(item => deepEqual(value, item, skipHeavyComputations));
+        if (index < 0) return false;
+        candidates.splice(index, 1);
       }
       return true;
     }
@@ -253,7 +254,7 @@ export const deepClone = <T>(obj: T): T => {
 export const throttle = (func: Function, wait: number) => {
   let timeout: ReturnType<typeof setTimeout>;
   let lastCall = 0;
-  return (...args: any[]) => {
+  const throttled = (...args: any[]) => {
     const context = this;
     const now = new Date().getTime();
     const diff = now - lastCall;
@@ -267,12 +268,14 @@ export const throttle = (func: Function, wait: number) => {
     }
     lastCall = now;
   };
+  throttled.cancel = () => clearTimeout(timeout);
+  return throttled;
 };
 
 // Same `this` caveat as throttle above.
 export const debounce = (func: Function, wait: number) => {
   let timeout: ReturnType<typeof setTimeout>;
-  return (...args: any[]) => {
+  const debounced = (...args: any[]) => {
     const context = this;
     const argsArray = Array.prototype.slice.call(args);
     if (timeout) {
@@ -282,4 +285,6 @@ export const debounce = (func: Function, wait: number) => {
       func.apply(context, argsArray);
     }, wait);
   };
+  debounced.cancel = () => clearTimeout(timeout);
+  return debounced;
 };

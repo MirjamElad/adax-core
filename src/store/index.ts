@@ -52,9 +52,15 @@ class KernelStore {
 
     public getSortedID = () => {
         /* istanbul ignore if */
-        if(!KernelStore.incrCpt && typeof sessionStorage !== 'undefined') {
-            KernelStore.sessionCpt = Number(sessionStorage.getItem('adax-sessionCpt')) || 0;
-            sessionStorage.setItem('adax-sessionCpt', `${KernelStore.sessionCpt+1}`);
+        if(!KernelStore.incrCpt) {
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    KernelStore.sessionCpt = Number(sessionStorage.getItem('adax-sessionCpt')) || 0;
+                    sessionStorage.setItem('adax-sessionCpt', `${KernelStore.sessionCpt+1}`);
+                }
+            } catch {
+                // storage can be blocked or full (sandboxed frames, private browsing)
+            }
         }
         return `${KernelStore.sessionCpt}-${new Date().getTime().toString(36)}-${KernelStore.incrCpt++}`;
     }

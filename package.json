@@ -23,7 +23,7 @@
     "clean": "npx rimraf node_modules dist coverage",
     "dev": "tsup src/index.ts --format esm,cjs --watch --dts",
     "pack:local": "npm pack",
-    "publish": "npm run build && npm publish"
+    "release": "npm run build && npm publish"
   },
   "keywords": [
     "micro frontends",

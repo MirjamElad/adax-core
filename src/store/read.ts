@@ -19,43 +19,58 @@ const setResult = (
   writeParamsObj: unknown
 ) => {
   //TODO: revisit production/developement mode: trackResultChanges=false/true;
+  // run the query first, so that a throwing query leaves the result untouched
+  const data = stores.kernel.trackResultChanges ? deepClone(queryFn(queryInstance.paramsObj)) : queryFn(queryInstance.paramsObj);
   queryInstance.result!.prevData = stores.kernel.trackResultChanges ? deepClone(queryInstance.result!.data) : queryInstance.result!.data;
-  queryInstance.result!.data = stores.kernel.trackResultChanges ? deepClone(queryFn(queryInstance.paramsObj)) : queryFn(queryInstance.paramsObj);
+  queryInstance.result!.data = data;
   queryInstance.result!.version = queryInstance.result!.version + 1;
   queryInstance.result!.writeFn = writeFn;
   queryInstance.result!.writeParamsObj = writeParamsObj;
 }
 
-const viewTrigger = (
+// Version of each result last handed to its callback.
+const deliveredVersions = new WeakMap<Result, number>();
+
+const shouldNotify = (
   stores: { kernel: KernelStore },
   queryInstance: QueryInstance, 
   fromRule: boolean | undefined,
   queryFn: QueryFn
-) => {
-  if (fromRule || stores.kernel.runAllQueries){
-    queryInstance.readTrigger!(queryInstance.result!);
-    return;
-  }
+): boolean => {
+  if (fromRule || stores.kernel.runAllQueries) return true;
   //NB: hasResultChanged is set within subscribe and defaults to deepEqual
-  if (stores.kernel.trackResultChanges && queryInstance.options?.hasResultChanged!(queryInstance.result!.prevData, queryInstance.result!.data)) {
-    queryInstance.readTrigger!(queryInstance.result!);
-    return;
+  if (stores.kernel.trackResultChanges) {
+    return !!queryInstance.options?.hasResultChanged!(queryInstance.result!.prevData, queryInstance.result!.data);
   }
-  if (!stores.kernel.trackResultChanges) {
-    //TODO: improve warn message since we can know if no rules due to missing rules for writeFn versus for queryFn
-    //TODO: re-investigate best action here in case code mignified, function names will be changed by the transpiler
-    console.warn(` Query [${queryFn?.name}] not re-run because of the combination of:
+  //TODO: improve warn message since we can know if no rules due to missing rules for writeFn versus for queryFn
+  //TODO: re-investigate best action here in case code mignified, function names will be changed by the transpiler
+  console.warn(` Query [${queryFn?.name}] not re-run because of the combination of:
       1- No rules found on querying ${queryFn?.name} upon triggering ${queryInstance.result.writeFn?.name}
       2- Cannot default to tracking changes since trackResultChanges: false
     `)
-  }
+  return false;
 }
+
+// Runs every callback even if some throw, then rethrows the first error.
+const runAll = (callBacks: (() => void)[]) => {
+  let failure: { error: unknown } | undefined;
+  callBacks.forEach((cb) => {
+    try {
+      cb();
+    } catch (error) {
+      failure = failure || { error };
+    }
+  });
+  if (failure) throw failure.error;
+};
+
+type ViewTriggering = { decide: () => void; deliver: () => void };
 
 const addQueryToPlan = (
   stores: { kernel: KernelStore },
   queryPlan: Map<QueryFn, Array<QueryPlanInstance>>,
   dataComputationCallBacks: (() => void)[] = [],
-  viewsTriggeringCallBacks: (() => void)[] = [],
+  viewsTriggeringCallBacks: ViewTriggering[] = [],
   writeParamsObj: unknown,
   queryFn: QueryFn,
   writeFn: (x: any) => void,
@@ -68,7 +83,7 @@ const addQueryToPlan = (
       queryPlan.set(queryFn, new Array<QueryPlanInstance>());
     }
     const queryInstancesList = queryPlan.get(queryFn)!;
-    const _skip = skip && skip(writeParamsObj, queryInstance.paramsObj);
+    const _skip = skip && skip(writeParamsObj, queryInstance.paramsObj ?? {});
     queryInstance!.result = queryInstance?.result || {
       version: 0,
       data: undefined,
@@ -78,11 +93,29 @@ const addQueryToPlan = (
     };
     
     if (!_skip && queryInstance?.readTrigger) {
+      // set by the computation step, read by the notification steps
+      let computedVersion: number | undefined;
+      let notify = false;
       dataComputationCallBacks.push(() => {
+        computedVersion = undefined;
         setResult(stores, queryInstance, queryFn, writeFn, writeParamsObj);
+        computedVersion = queryInstance.result!.version;
       });
-      viewsTriggeringCallBacks.push(() => {
-        queryInstance?.readTrigger && viewTrigger(stores, queryInstance, !!fromRules || !!(stores.kernel.runAllQueries), queryFn);
+      viewsTriggeringCallBacks.push({
+        // Decided for every query before any callback runs: a callback may trigger
+        // again, and that nested run overwrites prevData.
+        decide: () => {
+          notify = computedVersion !== undefined && shouldNotify(stores, queryInstance, !!fromRules, queryFn);
+        },
+        deliver: () => {
+          const result = queryInstance.result!;
+          // unsubscribed by an earlier callback
+          if (!notify || !stores.kernel.queries.get(queryFn)?.has(queryInstance.instanceKey)) return;
+          // a nested trigger already delivered this result or a newer one
+          if ((deliveredVersions.get(result) ?? 0) >= computedVersion!) return;
+          deliveredVersions.set(result, result.version);
+          queryInstance.readTrigger!(result);
+        }
       });
     }
     queryInstancesList.push({
@@ -98,7 +131,7 @@ export const  getQueryPlan = <FnType extends (x: any) => void>({writeFn, writePa
   }, stores: { kernel: KernelStore } = { kernel: kernelStore }) => {
     const queryPlan: Map<QueryFn, Array<QueryPlanInstance>> = new Map();
     const dataComputationCallBacks: (() => void)[] = [];
-    let viewsTriggeringCallBacks: (() => void)[] = [];
+    const viewsTriggeringCallBacks: ViewTriggering[] = [];
     if (!stores.kernel.runAllQueries && stores.kernel.rules.has(writeFn)) { // writeFn has rules
       const queryFnMap = stores.kernel.rules.get(writeFn)!.readersMap;
       if (!!queryFnMap?.size) {
@@ -119,11 +152,16 @@ export const  getQueryPlan = <FnType extends (x: any) => void>({writeFn, writePa
         addQueryToPlan(stores, queryPlan, dataComputationCallBacks, viewsTriggeringCallBacks, writeParamsObj, queryFn, writeFn);
       });
     }
-    const computeData = () => {
-      dataComputationCallBacks.forEach((cb: () => void) => cb());
-    };
+    const computeData = () => runAll(dataComputationCallBacks);
     const triggerViews = () => {
-      viewsTriggeringCallBacks.forEach((cb: () => void) => cb());
+      let failure: { error: unknown } | undefined;
+      try {
+        runAll(viewsTriggeringCallBacks.map(({ decide }) => decide));
+      } catch (error) {
+        failure = { error };
+      }
+      runAll(viewsTriggeringCallBacks.map(({ deliver }) => deliver));
+      if (failure) throw failure.error;
     };
     return { queryPlan, computeData, triggerViews };
   };

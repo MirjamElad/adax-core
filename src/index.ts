@@ -17,9 +17,18 @@ export const trigger = <FnType extends (x: any) => void>(
     stores: { kernel: KernelStore } = { kernel: kernelStore }
   ) => {
     const { queryPlan, computeData, triggerViews } = getQueryPlan({writeFn, writeParamsObj}, stores);    
-    writeFn(writeParamsObj);
-    computeData();
-    triggerViews();
+    if (isInternal(writeFn)) {
+      // the exec history belongs to the store that was triggered
+      afterWrite(writeParamsObj as Parameters<typeof afterWrite>[0], stores);
+    } else {
+      writeFn(writeParamsObj);
+    }
+    // A failing query or callback must not stop the views of the others updating.
+    try {
+      computeData();
+    } finally {
+      triggerViews();
+    }
     setTimeout(()=> {
       if (!isInternal(writeFn)) {
         trigger(afterWrite, { writeFn, writeParamsObj, queryPlan }, stores);
@@ -47,7 +56,7 @@ export const subscribe = <FnType extends (x: any) => any>(
     writeFn: undefined,
     writeParamsObj: undefined
   };
-  let _trigger = readTrigger;
+  let _trigger: ((res: Result) => void) & { cancel?: () => void } = readTrigger;
   if (effectiveOptions.debounceMs || effectiveOptions.throttleMs) {
     if (effectiveOptions.debounceMs && effectiveOptions.throttleMs) {
       throw new Error('Cannot have both debounce and throttle options for any given query')
@@ -62,12 +71,13 @@ export const subscribe = <FnType extends (x: any) => any>(
     addQuery({ queryFn: readFn, queryInstance: {
       instanceKey: cmpId,
       readTrigger: _trigger,
-      paramsObj: paramsObj || {},
+      paramsObj,
       options: effectiveOptions,
       result: result
     }}, stores);
   };  
   const off = () => {
+    _trigger.cancel?.(); // drop a debounced or throttled call that is still pending
     removeQuery({ queryFn: readFn, queryInstance: {
       // eslint-disable-next-line 
       instanceKey: cmpId,
@@ -186,6 +196,15 @@ type AtLeastOneHook<TQueryFn extends AnyQueryFn, TInit extends DxInit, TN extend
   | (DxConfig<TQueryFn, TInit, TN> & { onReady:   NonNullable<DxConfig<TQueryFn, TInit, TN>['onReady']>   })
   | (DxConfig<TQueryFn, TInit, TN> & { onUnmount: NonNullable<DxConfig<TQueryFn, TInit, TN>['onUnmount']> });
 
+// Hooks must be synchronous. The returned Promise is also handled, so that its
+// own rejection does not surface as an unhandled rejection.
+const rejectPromise = (returned: unknown, hook: string): void => {
+  if (returned instanceof Promise) {
+    returned.catch(() => {});
+    throw new Error(`${hook} must be synchronous`);
+  }
+};
+
 export function dx<
   TQueryFn extends AnyQueryFn,
   TInit extends Parameters<TQueryFn>[0] & DxInit,
@@ -215,7 +234,7 @@ export function dx<
     };
     try {
       const r = (config as any).onUpdate?.(init, result, ctx, config.onEmit);
-      if ((r as any) instanceof Promise) throw new Error("onUpdate must be synchronous");
+      rejectPromise(r, "onUpdate");
     } catch (err) {
       config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
     }
@@ -239,7 +258,7 @@ export function dx<
 
     try {
       const r = config.beforeOn?.(init);
-      if ((r as any) instanceof Promise) throw new Error("beforeOn must be synchronous");
+      rejectPromise(r, "beforeOn");
     } catch (err) {
       config.notify("ERROR_beforeOn", { error: err, componentId: init.dxId });
       if (config.onBeforeOnFail) {
@@ -292,9 +311,11 @@ export function dx<
     currentInit = init;
     actualState = "active";
 
-    invokeRun(init, sub.result);
-
-    isLive = true;
+    try {
+      invokeRun(init, sub.result);
+    } finally {
+      isLive = true;
+    }
     if (pendingUpdate) {
       pendingUpdate = false;
       invokeRun(init, sub.result);
@@ -302,7 +323,7 @@ export function dx<
 
     try {
       const r = (config as any).onReady?.(init);
-      if ((r as any) instanceof Promise) throw new Error("onReady must be synchronous");
+      rejectPromise(r, "onReady");
     } catch (err) {
       config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
     }
@@ -318,20 +339,23 @@ export function dx<
     sub = null;
 
     try {
-      const r = (config as any).onUnmount?.(init);
-      if ((r as any) instanceof Promise) throw new Error("onUnmount must be synchronous");
-    } catch (err) {
-      config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
-    }
-
-    try {
-      const r = (config as any).beforeOff?.(init);
-      if ((r as any) instanceof Promise) throw new Error("beforeOff must be synchronous");
-    } catch (err) {
-      config.notify("ERROR_beforeOff", { error: err, componentId: init.dxId });
+      try {
+        const r = (config as any).onUnmount?.(init);
+        rejectPromise(r, "onUnmount");
+      } catch (err) {
+        config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
+      }
     } finally {
-      stores.kernel.activeDxIds.delete(init.dxId);
-      actualState = "inactive";
+      // runs even if notify() threw above
+      try {
+        const r = (config as any).beforeOff?.(init);
+        rejectPromise(r, "beforeOff");
+      } catch (err) {
+        config.notify("ERROR_beforeOff", { error: err, componentId: init.dxId });
+      } finally {
+        stores.kernel.activeDxIds.delete(init.dxId);
+        actualState = "inactive";
+      }
     }
 
     currentInit = null;
@@ -343,7 +367,12 @@ export function dx<
     if (transitioning) return;
     if (desiredState === actualState) return;
     transitioning = true;
-    desiredState === "active" ? activate() : deactivate();
+    try {
+      desiredState === "active" ? activate() : deactivate();
+    } catch (err) {
+      transitioning = false; // e.g. notify() threw: later on()/off() must still work
+      throw err;
+    }
   };
 
   const claim = () => {
