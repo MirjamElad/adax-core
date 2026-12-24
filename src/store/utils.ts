@@ -84,10 +84,11 @@ export const deepEqual = (obj1: any, obj2: any, skipHeavyComputations: boolean =
     // seen entry even though the two objects are structurally equal.
     if (o1 instanceof Set && o2 instanceof Set) {
       if (o1.size !== o2.size) return false;
+      const candidates = Array.from(o2);
       for (const value of o1) {
-        if (!Array.from(o2).some(item => deepEqual(value, item, skipHeavyComputations))) {
-          return false;
-        }
+        const index = candidates.findIndex(item => deepEqual(value, item, skipHeavyComputations));
+        if (index < 0) return false;
+        candidates.splice(index, 1);
       }
       return true;
     }
@@ -251,35 +252,57 @@ export const deepClone = <T>(obj: T): T => {
 // ("should demonstrate the context limitation of the current throttle implementation").
 // Do NOT change this behaviour — external callers rely on the current contract.
 export const throttle = (func: Function, wait: number) => {
-  let timeout: ReturnType<typeof setTimeout>;
-  let lastCall = 0;
-  return (...args: any[]) => {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let lastRun = 0;
+  let latestArgs: any[] = [];
+  const throttled = (...args: any[]) => {
     const context = this;
-    const now = new Date().getTime();
-    const diff = now - lastCall;
-    if (diff < wait) {
+    latestArgs = args;
+    // Measured from the last time func actually ran, not from the last call.
+    const remaining = wait - (new Date().getTime() - lastRun);
+    // more than wait remaining means the system clock was moved back
+    if (remaining <= 0 || remaining > wait) {
       clearTimeout(timeout);
-      timeout = setTimeout(() => {
-        func.apply(context, args);
-      }, wait - diff);
-    } else {
+      timeout = undefined;
+      lastRun = new Date().getTime();
       func.apply(context, args);
+    } else if (!timeout) {
+      timeout = setTimeout(() => {
+        timeout = undefined;
+        lastRun = new Date().getTime();
+        func.apply(context, latestArgs);
+      }, remaining);
     }
-    lastCall = now;
   };
+  // returns whether a call was pending and is now dropped
+  throttled.cancel = () => {
+    const pending = timeout !== undefined;
+    clearTimeout(timeout);
+    timeout = undefined;
+    return pending;
+  };
+  return throttled;
 };
 
 // Same `this` caveat as throttle above.
 export const debounce = (func: Function, wait: number) => {
-  let timeout: ReturnType<typeof setTimeout>;
-  return (...args: any[]) => {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const debounced = (...args: any[]) => {
     const context = this;
     const argsArray = Array.prototype.slice.call(args);
     if (timeout) {
       clearTimeout(timeout);
     }
     timeout = setTimeout(() => {
+      timeout = undefined;
       func.apply(context, argsArray);
     }, wait);
   };
+  debounced.cancel = () => {
+    const pending = timeout !== undefined;
+    clearTimeout(timeout);
+    timeout = undefined;
+    return pending;
+  };
+  return debounced;
 };

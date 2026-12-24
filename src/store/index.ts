@@ -19,6 +19,8 @@ class KernelStore {
     }
     isDefaultKernelStore: boolean = true;
     runAllQueries: boolean = false;
+    // Number of past writes kept in execStack. 0 keeps none, Infinity keeps all.
+    execStackLimit: number = 1000;
     activeDxIds: Set<string> = new Set();
     // What writeFn cause what queryFn to run
     rules: Map<WriteFn, OnWriteRule>;
@@ -52,9 +54,15 @@ class KernelStore {
 
     public getSortedID = () => {
         /* istanbul ignore if */
-        if(!KernelStore.incrCpt && typeof sessionStorage !== 'undefined') {
-            KernelStore.sessionCpt = Number(sessionStorage.getItem('adax-sessionCpt')) || 0;
-            sessionStorage.setItem('adax-sessionCpt', `${KernelStore.sessionCpt+1}`);
+        if(!KernelStore.incrCpt) {
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    KernelStore.sessionCpt = Number(sessionStorage.getItem('adax-sessionCpt')) || 0;
+                    sessionStorage.setItem('adax-sessionCpt', `${KernelStore.sessionCpt+1}`);
+                }
+            } catch {
+                // storage can be blocked or full (sandboxed frames, private browsing)
+            }
         }
         return `${KernelStore.sessionCpt}-${new Date().getTime().toString(36)}-${KernelStore.incrCpt++}`;
     }

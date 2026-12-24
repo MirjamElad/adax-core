@@ -1,5 +1,5 @@
 import { KernelStore, kernelStore } from './store/index';
-import { getQueryPlan } from './store/read';
+import { getQueryPlan, missedResults } from './store/read';
 import { addQuery, removeQuery, afterWrite } from './store/write';
 import { debounce, throttle, isInternal, deepEqual, deepClone } from './store/utils';
 import type { QueryOptions, Result } from "./store/type";
@@ -11,20 +11,69 @@ export type { QueryOptions, Result } from "./store/type";
 
 export const getSortedID = kernelStore.getSortedID;
 
-export const trigger = <FnType extends (x: any) => void>(
+// a write typed "any" stays void, so that existing callers keep compiling
+type TriggerReturn<T> = 0 extends 1 & T ? void : T extends PromiseLike<unknown> ? Promise<void> : void;
+
+// A failing query or callback must not stop the views of the others updating.
+const runPass = (computeData: () => void, triggerViews: () => void) => {
+  let failure: { error: unknown } | undefined;
+  try {
+    computeData();
+  } catch (error) {
+    failure = { error };
+  }
+  try {
+    triggerViews();
+  } catch (error) {
+    failure = failure || { error };
+  }
+  if (failure) throw failure.error;
+};
+
+export const trigger = <FnType extends (x: any) => any>(
     writeFn: FnType,
     writeParamsObj: Parameters<FnType>[0],
     stores: { kernel: KernelStore } = { kernel: kernelStore }
-  ) => {
+  ): TriggerReturn<ReturnType<FnType>> => {
     const { queryPlan, computeData, triggerViews } = getQueryPlan({writeFn, writeParamsObj}, stores);    
-    writeFn(writeParamsObj);
-    computeData();
-    triggerViews();
+    let written: unknown;
+    if (isInternal(writeFn)) {
+      // the exec history belongs to the store that was triggered
+      afterWrite(writeParamsObj as Parameters<typeof afterWrite>[0], stores);
+    } else {
+      written = writeFn(writeParamsObj);
+    }
+    // An async write is refreshed now, for what it changed before its first await,
+    // and again once it settles. The second pass also covers new subscriptions.
+    let settled: Promise<void> | undefined;
+    if (typeof (written as PromiseLike<unknown> | undefined)?.then === 'function') {
+      const refresh = () => {
+        const next = getQueryPlan({writeFn, writeParamsObj, previousPlan: queryPlan}, stores);
+        try {
+          runPass(next.computeData, next.triggerViews);
+        } catch (error) {
+          // Logged, not rejected: callers need not await, and a subscriber's error
+          // must not become an unhandled rejection.
+          console.error('[adax] a query or callback failed after an async write', error);
+        }
+      };
+      settled = Promise.resolve(written).then(refresh, (error) => {
+        refresh(); // a failed write may still have changed data
+        throw error;
+      });
+    }
+    try {
+      runPass(computeData, triggerViews);
+    } catch (error) {
+      settled?.catch(() => {}); // the error thrown here is the one the caller gets
+      throw error;
+    }
     setTimeout(()=> {
       if (!isInternal(writeFn)) {
         trigger(afterWrite, { writeFn, writeParamsObj, queryPlan }, stores);
       }
     });
+    return settled as TriggerReturn<ReturnType<FnType>>;
   };
 
 export const subscribe = <FnType extends (x: any) => any>(
@@ -39,15 +88,17 @@ export const subscribe = <FnType extends (x: any) => any>(
   const cmpId = effectiveOptions.cmpId ?? stores.kernel.getSortedID();
   effectiveOptions.hasResultChanged = effectiveOptions.hasResultChanged || ((data:any, prevData:any) => ! deepEqual(data, prevData));
   /* istanbul ignore next */
+  const clone = effectiveOptions.clone ?? deepClone;
+  //TODO: revisit production/developement mode: trackResultChanges=false/true;
+  const readData = () => stores.kernel.trackResultChanges ? clone(readFn(paramsObj)) : readFn(paramsObj);
   const result: Result = {    
-    //TODO: revisit production/developement mode: trackResultChanges=false/true;
-    data: effectiveOptions?.skipInitialQuerying ? undefined : stores.kernel.trackResultChanges ? deepClone(readFn(paramsObj)) : readFn(paramsObj),
+    data: effectiveOptions?.skipInitialQuerying ? undefined : readData(),
     prevData: undefined,
     version: 0,
     writeFn: undefined,
     writeParamsObj: undefined
   };
-  let _trigger = readTrigger;
+  let _trigger: ((res: Result) => void) & { cancel?: () => boolean } = readTrigger;
   if (effectiveOptions.debounceMs || effectiveOptions.throttleMs) {
     if (effectiveOptions.debounceMs && effectiveOptions.throttleMs) {
       throw new Error('Cannot have both debounce and throttle options for any given query')
@@ -58,16 +109,42 @@ export const subscribe = <FnType extends (x: any) => any>(
       _trigger = throttle(readTrigger, effectiveOptions.throttleMs);
     }
   }
+  let wasOff = false;
+  let droppedCall = false;
+  // Catches up on what changed while the subscription was off.
+  const refresh = () => {
+    const missed = missedResults.delete(result) || droppedCall;
+    droppedCall = false;
+    if (effectiveOptions.skipInitialQuerying && !result.version) return;
+    const data = readData();
+    if (stores.kernel.trackResultChanges && !effectiveOptions.hasResultChanged!(result.data, data)) {
+      if (missed) _trigger(result);
+      return;
+    }
+    result.prevData = result.data;
+    result.data = data;
+    result.version += 1;
+    result.writeFn = undefined;
+    result.writeParamsObj = undefined;
+    _trigger(result);
+  };
   const on = () => {
     addQuery({ queryFn: readFn, queryInstance: {
       instanceKey: cmpId,
       readTrigger: _trigger,
-      paramsObj: paramsObj || {},
+      paramsObj,
       options: effectiveOptions,
       result: result
     }}, stores);
+    if (wasOff) {
+      wasOff = false;
+      refresh();
+    }
   };  
   const off = () => {
+    // drop a debounced or throttled call that is still pending; on() makes up for it
+    droppedCall = _trigger.cancel?.() || droppedCall;
+    wasOff = true;
     removeQuery({ queryFn: readFn, queryInstance: {
       // eslint-disable-next-line 
       instanceKey: cmpId,
@@ -186,6 +263,15 @@ type AtLeastOneHook<TQueryFn extends AnyQueryFn, TInit extends DxInit, TN extend
   | (DxConfig<TQueryFn, TInit, TN> & { onReady:   NonNullable<DxConfig<TQueryFn, TInit, TN>['onReady']>   })
   | (DxConfig<TQueryFn, TInit, TN> & { onUnmount: NonNullable<DxConfig<TQueryFn, TInit, TN>['onUnmount']> });
 
+// Hooks must be synchronous. The returned Promise is also handled, so that its
+// own rejection does not surface as an unhandled rejection.
+const rejectPromise = (returned: unknown, hook: string): void => {
+  if (returned instanceof Promise) {
+    returned.catch(() => {});
+    throw new Error(`${hook} must be synchronous`);
+  }
+};
+
 export function dx<
   TQueryFn extends AnyQueryFn,
   TInit extends Parameters<TQueryFn>[0] & DxInit,
@@ -215,7 +301,7 @@ export function dx<
     };
     try {
       const r = (config as any).onUpdate?.(init, result, ctx, config.onEmit);
-      if ((r as any) instanceof Promise) throw new Error("onUpdate must be synchronous");
+      rejectPromise(r, "onUpdate");
     } catch (err) {
       config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
     }
@@ -239,7 +325,7 @@ export function dx<
 
     try {
       const r = config.beforeOn?.(init);
-      if ((r as any) instanceof Promise) throw new Error("beforeOn must be synchronous");
+      rejectPromise(r, "beforeOn");
     } catch (err) {
       config.notify("ERROR_beforeOn", { error: err, componentId: init.dxId });
       if (config.onBeforeOnFail) {
@@ -292,9 +378,11 @@ export function dx<
     currentInit = init;
     actualState = "active";
 
-    invokeRun(init, sub.result);
-
-    isLive = true;
+    try {
+      invokeRun(init, sub.result);
+    } finally {
+      isLive = true;
+    }
     if (pendingUpdate) {
       pendingUpdate = false;
       invokeRun(init, sub.result);
@@ -302,7 +390,7 @@ export function dx<
 
     try {
       const r = (config as any).onReady?.(init);
-      if ((r as any) instanceof Promise) throw new Error("onReady must be synchronous");
+      rejectPromise(r, "onReady");
     } catch (err) {
       config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
     }
@@ -318,20 +406,23 @@ export function dx<
     sub = null;
 
     try {
-      const r = (config as any).onUnmount?.(init);
-      if ((r as any) instanceof Promise) throw new Error("onUnmount must be synchronous");
-    } catch (err) {
-      config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
-    }
-
-    try {
-      const r = (config as any).beforeOff?.(init);
-      if ((r as any) instanceof Promise) throw new Error("beforeOff must be synchronous");
-    } catch (err) {
-      config.notify("ERROR_beforeOff", { error: err, componentId: init.dxId });
+      try {
+        const r = (config as any).onUnmount?.(init);
+        rejectPromise(r, "onUnmount");
+      } catch (err) {
+        config.notify("ERROR_run_sync", { error: err, componentId: init.dxId });
+      }
     } finally {
-      stores.kernel.activeDxIds.delete(init.dxId);
-      actualState = "inactive";
+      // runs even if notify() threw above
+      try {
+        const r = (config as any).beforeOff?.(init);
+        rejectPromise(r, "beforeOff");
+      } catch (err) {
+        config.notify("ERROR_beforeOff", { error: err, componentId: init.dxId });
+      } finally {
+        stores.kernel.activeDxIds.delete(init.dxId);
+        actualState = "inactive";
+      }
     }
 
     currentInit = null;
@@ -343,7 +434,12 @@ export function dx<
     if (transitioning) return;
     if (desiredState === actualState) return;
     transitioning = true;
-    desiredState === "active" ? activate() : deactivate();
+    try {
+      desiredState === "active" ? activate() : deactivate();
+    } catch (err) {
+      transitioning = false; // e.g. notify() threw: later on()/off() must still work
+      throw err;
+    }
   };
 
   const claim = () => {
