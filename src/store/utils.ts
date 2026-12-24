@@ -260,7 +260,8 @@ export const throttle = (func: Function, wait: number) => {
     latestArgs = args;
     // Measured from the last time func actually ran, not from the last call.
     const remaining = wait - (new Date().getTime() - lastRun);
-    if (remaining <= 0) {
+    // more than wait remaining means the system clock was moved back
+    if (remaining <= 0 || remaining > wait) {
       clearTimeout(timeout);
       timeout = undefined;
       lastRun = new Date().getTime();

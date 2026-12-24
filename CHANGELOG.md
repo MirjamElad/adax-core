@@ -11,8 +11,9 @@
 ### Changed (behaviour)
 
 - `throttleMs` limits how often the callback runs. The wait is measured from the last run, not from the last call. A call made too soon after the last run is delayed.
-- `trigger()` returns a promise when the write is async. The views refresh right away and again when the write settles, so a query named by a rule is notified twice.
-- `on()` after `off()` delivers data that changed while the subscription was off. The query runs again, so `on()` can now throw.
+- `trigger()` returns a promise when the write is async. The views refresh right away and again when the write settles, so a query named by a rule is notified twice. Do not return that promise from a React effect: React expects a cleanup function or nothing.
+- When a callback triggers another write, a later callback can receive `prevData` equal to `data`, with the `writeFn` of the inner write.
+- `on()` after `off()` delivers data that changed while the subscription was off. The query runs again, so `on()` can now throw. A `skipInitialQuerying` query that has never run is not run.
 - A pending debounced or throttled callback is dropped on `off()`.
 - A throwing query or callback no longer stops the other views from updating. The first error is still thrown.
 - Exec history keeps the latest 1000 entries (`KernelStore.execStackLimit`).

@@ -11,15 +11,23 @@ export type { QueryOptions, Result } from "./store/type";
 
 export const getSortedID = kernelStore.getSortedID;
 
-type TriggerReturn<T> = T extends PromiseLike<unknown> ? Promise<void> : void;
+// a write typed "any" stays void, so that existing callers keep compiling
+type TriggerReturn<T> = 0 extends 1 & T ? void : T extends PromiseLike<unknown> ? Promise<void> : void;
 
 // A failing query or callback must not stop the views of the others updating.
 const runPass = (computeData: () => void, triggerViews: () => void) => {
+  let failure: { error: unknown } | undefined;
   try {
     computeData();
-  } finally {
-    triggerViews();
+  } catch (error) {
+    failure = { error };
   }
+  try {
+    triggerViews();
+  } catch (error) {
+    failure = failure || { error };
+  }
+  if (failure) throw failure.error;
 };
 
 export const trigger = <FnType extends (x: any) => any>(

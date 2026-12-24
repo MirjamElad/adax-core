@@ -88,7 +88,7 @@ const addQueryToPlan = (
     }
     const queryInstancesList = queryPlan.get(queryFn)!;
     // a second pass of the same write keeps the decision taken before the write
-    const decided = previous?.find(({ instanceKey }) => instanceKey === queryInstance.instanceKey);
+    const decided = previous?.find(({ result }) => result === queryInstance.result);
     const _skip = decided ? decided.skip : skip && skip(writeParamsObj, queryInstance.paramsObj ?? {});
     queryInstance!.result = queryInstance?.result || {
       version: 0,
@@ -171,7 +171,11 @@ export const  getQueryPlan = <FnType extends (x: any) => void>({writeFn, writePa
       } catch (error) {
         failure = { error };
       }
-      runAll(viewsTriggeringCallBacks.map(({ deliver }) => deliver));
+      try {
+        runAll(viewsTriggeringCallBacks.map(({ deliver }) => deliver));
+      } catch (error) {
+        failure = failure || { error };
+      }
       if (failure) throw failure.error;
     };
     return { queryPlan, computeData, triggerViews };
