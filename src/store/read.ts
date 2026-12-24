@@ -20,8 +20,9 @@ const setResult = (
 ) => {
   //TODO: revisit production/developement mode: trackResultChanges=false/true;
   // run the query first, so that a throwing query leaves the result untouched
-  const data = stores.kernel.trackResultChanges ? deepClone(queryFn(queryInstance.paramsObj)) : queryFn(queryInstance.paramsObj);
-  queryInstance.result!.prevData = stores.kernel.trackResultChanges ? deepClone(queryInstance.result!.data) : queryInstance.result!.data;
+  const clone = queryInstance.options?.clone ?? deepClone;
+  const data = stores.kernel.trackResultChanges ? clone(queryFn(queryInstance.paramsObj)) : queryFn(queryInstance.paramsObj);
+  queryInstance.result!.prevData = stores.kernel.trackResultChanges ? clone(queryInstance.result!.data) : queryInstance.result!.data;
   queryInstance.result!.data = data;
   queryInstance.result!.version = queryInstance.result!.version + 1;
   queryInstance.result!.writeFn = writeFn;
@@ -75,7 +76,8 @@ const addQueryToPlan = (
   queryFn: QueryFn,
   writeFn: (x: any) => void,
   fromRules: boolean | undefined = undefined,
-  skip: SkipCondition | undefined = undefined
+  skip: SkipCondition | undefined = undefined,
+  previous: QueryPlanInstance[] | undefined = undefined
 ) => {
   stores.kernel.queries?.get(queryFn)?.forEach((queryInstance) => {
     if (!queryInstance?.readTrigger) return;
@@ -83,7 +85,9 @@ const addQueryToPlan = (
       queryPlan.set(queryFn, new Array<QueryPlanInstance>());
     }
     const queryInstancesList = queryPlan.get(queryFn)!;
-    const _skip = skip && skip(writeParamsObj, queryInstance.paramsObj ?? {});
+    // a second pass of the same write keeps the decision taken before the write
+    const decided = previous?.find(({ instanceKey }) => instanceKey === queryInstance.instanceKey);
+    const _skip = decided ? decided.skip : skip && skip(writeParamsObj, queryInstance.paramsObj ?? {});
     queryInstance!.result = queryInstance?.result || {
       version: 0,
       data: undefined,
@@ -125,9 +129,10 @@ const addQueryToPlan = (
   });
 }
 
-export const  getQueryPlan = <FnType extends (x: any) => void>({writeFn, writeParamsObj} : {
+export const  getQueryPlan = <FnType extends (x: any) => void>({writeFn, writeParamsObj, previousPlan} : {
     writeFn: FnType,
-    writeParamsObj: Parameters<FnType>[0]
+    writeParamsObj: Parameters<FnType>[0],
+    previousPlan?: Map<QueryFn, Array<QueryPlanInstance>>
   }, stores: { kernel: KernelStore } = { kernel: kernelStore }) => {
     const queryPlan: Map<QueryFn, Array<QueryPlanInstance>> = new Map();
     const dataComputationCallBacks: (() => void)[] = [];
@@ -136,7 +141,7 @@ export const  getQueryPlan = <FnType extends (x: any) => void>({writeFn, writePa
       const queryFnMap = stores.kernel.rules.get(writeFn)!.readersMap;
       if (!!queryFnMap?.size) {
         queryFnMap?.forEach ((skip, queryFn) => {
-          addQueryToPlan(stores, queryPlan, dataComputationCallBacks, viewsTriggeringCallBacks, writeParamsObj, queryFn, writeFn, true, skip);
+          addQueryToPlan(stores, queryPlan, dataComputationCallBacks, viewsTriggeringCallBacks, writeParamsObj, queryFn, writeFn, true, skip, previousPlan?.get(queryFn));
         });
       }
       // collect all queries NOT in any rule. No size shortcut here: reverseRules also

@@ -27,14 +27,18 @@ export type QueryOptions = {
   debounceMs?: number;
   throttleMs?: number;
   skipInitialQuerying?: boolean; // if true the "hook" only calls readFn onChange and not on inital call of the hook!
+  // Replaces the default deep clone of results. Needed for values it cannot copy,
+  // such as class instances with private fields: pass (data) => data, and note that
+  // a mutated instance then needs a rule or hasResultChanged to be noticed.
+  clone?: <T>(data: T) => T;
   //We allow adax adapters to pass any extra option!
   [key: string]: any;
 };
 
-export type Result = {
+export type Result<TData = any> = {
   version: number;
-  data: any;
-  prevData: any;
+  data: TData;
+  prevData: TData;
   writeFn: ((x: any) => void) | undefined;
   writeParamsObj: unknown | undefined;
 };

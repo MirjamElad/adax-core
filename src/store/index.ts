@@ -19,6 +19,8 @@ class KernelStore {
     }
     isDefaultKernelStore: boolean = true;
     runAllQueries: boolean = false;
+    // Number of past writes kept in execStack. 0 keeps none, Infinity keeps all.
+    execStackLimit: number = 1000;
     activeDxIds: Set<string> = new Set();
     // What writeFn cause what queryFn to run
     rules: Map<WriteFn, OnWriteRule>;

@@ -3,10 +3,13 @@ import {
     QueryFn,
     SkipCondition,
     QueryInstance,
-    QueryPlanInstance
+    QueryPlanInstance,
+    OnWriteRule
 } from './type';
 
 import { KernelStore, kernelStore } from './index';
+
+const warnedRules = new WeakMap<OnWriteRule, WeakSet<QueryFn>>();
 
 export const addRule = ({ writeFn, queryFn, skip }: {
   writeFn: WriteFn,
@@ -20,6 +23,10 @@ export const addRule = ({ writeFn, queryFn, skip }: {
   const rule = stores.kernel.rules.get(writeFn)!;
   if (!rule.readersMap.has(queryFn)) {
     rule.readersMap.set(queryFn, skip);
+  } else if (rule.readersMap.get(queryFn) !== skip && !warnedRules.get(rule)?.has(queryFn)) {
+    // once per rule: registering rules repeatedly must not flood the console
+    warnedRules.set(rule, (warnedRules.get(rule) ?? new WeakSet()).add(queryFn));
+    console.warn(`[adax] addRule(${writeFn.name}, ${queryFn.name}) already exists with another skip function: the new one is ignored. Call removeRule first to replace it.`);
   }
   //TODO: Consider enabling an option to automatically recall trigger on queryFn
   //      This, way, queryFn causes a "re-render" whenver rules related to it change!?
@@ -100,4 +107,6 @@ export const afterWrite = (
     writeParamsObj,
     queryPlan,
   });
+  const excess = stores.kernel.execStack.length - Math.max(stores.kernel.execStackLimit, 0);
+  if (excess > 0) stores.kernel.execStack.splice(0, excess);
 };
