@@ -1,8 +1,26 @@
 import { trigger, subscribe, addRule, dx, getExecStack, KernelStore, kernelStore } from '../index';
-import { deepEqual } from '../store/utils';
+import { deepEqual, throttle } from '../store/utils';
 
 const newStores = () => ({ kernel: new KernelStore() });
 const wait = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
+
+describe('throttle limits the rate under a steady stream of calls', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it.each([[10], [20]])('runs about once every %i ms when called every 5 ms', (waitMs) => {
+    const fn = jest.fn();
+    const throttled = throttle(fn, waitMs);
+    for (let i = 0; i < 40; i++) {
+      throttled(i);
+      jest.advanceTimersByTime(5);
+    }
+    jest.advanceTimersByTime(waitMs);
+    expect(fn.mock.calls.length).toBeGreaterThanOrEqual(200 / waitMs);
+    expect(fn.mock.calls.length).toBeLessThanOrEqual(200 / waitMs + 1);
+    expect(fn).toHaveBeenLastCalledWith(39);
+  });
+});
 
 describe('subscriptions', () => {
   it.each(['debounceMs', 'throttleMs'])('no %s callback runs after off()', async (option) => {

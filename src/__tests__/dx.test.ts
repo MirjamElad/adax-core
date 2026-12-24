@@ -1142,6 +1142,9 @@ describe('dx throttleMs option', () => {
     expect(onUpdate).toHaveBeenCalledTimes(3);
     trigger(incrementCounterByTeam, { team: 'right' });
     await wait(10);
+    // the previous run was less than 100 ms ago, so this one is delayed
+    expect(onUpdate).toHaveBeenCalledTimes(3);
+    await wait(120);
     expect(onUpdate).toHaveBeenCalledTimes(4);
     off();
   });

@@ -252,23 +252,31 @@ export const deepClone = <T>(obj: T): T => {
 // ("should demonstrate the context limitation of the current throttle implementation").
 // Do NOT change this behaviour — external callers rely on the current contract.
 export const throttle = (func: Function, wait: number) => {
-  let timeout: ReturnType<typeof setTimeout>;
-  let lastCall = 0;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let lastRun = 0;
+  let latestArgs: any[] = [];
   const throttled = (...args: any[]) => {
     const context = this;
-    const now = new Date().getTime();
-    const diff = now - lastCall;
-    if (diff < wait) {
+    latestArgs = args;
+    // Measured from the last time func actually ran, not from the last call.
+    const remaining = wait - (new Date().getTime() - lastRun);
+    if (remaining <= 0) {
       clearTimeout(timeout);
-      timeout = setTimeout(() => {
-        func.apply(context, args);
-      }, wait - diff);
-    } else {
+      timeout = undefined;
+      lastRun = new Date().getTime();
       func.apply(context, args);
+    } else if (!timeout) {
+      timeout = setTimeout(() => {
+        timeout = undefined;
+        lastRun = new Date().getTime();
+        func.apply(context, latestArgs);
+      }, remaining);
     }
-    lastCall = now;
   };
-  throttled.cancel = () => clearTimeout(timeout);
+  throttled.cancel = () => {
+    clearTimeout(timeout);
+    timeout = undefined;
+  };
   return throttled;
 };
 
