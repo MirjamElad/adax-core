@@ -273,16 +273,19 @@ export const throttle = (func: Function, wait: number) => {
       }, remaining);
     }
   };
+  // returns whether a call was pending and is now dropped
   throttled.cancel = () => {
+    const pending = timeout !== undefined;
     clearTimeout(timeout);
     timeout = undefined;
+    return pending;
   };
   return throttled;
 };
 
 // Same `this` caveat as throttle above.
 export const debounce = (func: Function, wait: number) => {
-  let timeout: ReturnType<typeof setTimeout>;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   const debounced = (...args: any[]) => {
     const context = this;
     const argsArray = Array.prototype.slice.call(args);
@@ -290,9 +293,15 @@ export const debounce = (func: Function, wait: number) => {
       clearTimeout(timeout);
     }
     timeout = setTimeout(() => {
+      timeout = undefined;
       func.apply(context, argsArray);
     }, wait);
   };
-  debounced.cancel = () => clearTimeout(timeout);
+  debounced.cancel = () => {
+    const pending = timeout !== undefined;
+    clearTimeout(timeout);
+    timeout = undefined;
+    return pending;
+  };
   return debounced;
 };

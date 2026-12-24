@@ -164,17 +164,53 @@ describe('a second addRule with a different skip', () => {
 });
 
 describe('result types', () => {
-  it('follow the query function', () => {
-    subscribe((r: Result<number>) => r, () => 1, undefined, {}, newStores());
-    subscribe(r => {
-      const n: number = r.data;
-      // @ts-expect-error data is a number
-      const s: string = r.data;
-      return [n, s];
-    }, () => 1, undefined, {}, newStores());
-    const { result } = subscribe(() => {}, () => 'a', undefined, {}, newStores());
-    // @ts-expect-error data is a string
-    const wrong: number = result.data;
-    expect(wrong).toBe('a');
+  it('can be given by the caller, and stay untyped otherwise', () => {
+    subscribe((r: Result<number>) => r.data.toFixed(), () => 1, undefined, {}, newStores());
+    const query = (): object | undefined => ({ count: 1 });
+    const { result } = subscribe(r => r.data.count, query, undefined, {}, newStores());
+    expect(result.data.count).toBe(1);
+  });
+});
+
+describe('nothing is lost across off() and on()', () => {
+  it.each(['debounceMs', 'throttleMs'])('delivers a %s call that off() dropped', async (option) => {
+    const stores = newStores();
+    let n = 0;
+    const seen: number[] = [];
+    const { on, off } = subscribe(r => seen.push(r.data), () => n, undefined, { [option]: 20 }, stores);
+    on();
+    trigger(() => { n++; }, undefined, stores);
+    trigger(() => { n++; }, undefined, stores);
+    off();
+    on();
+    await wait(60);
+    expect(seen[seen.length - 1]).toBe(2);
+  });
+
+  it('delivers an update that was computed but not handed over', () => {
+    const stores = newStores();
+    let n = 0;
+    const second = jest.fn();
+    let offSecond = () => {};
+    subscribe(() => offSecond(), () => n, undefined, {}, stores).on();
+    const sub = subscribe(second, () => n + 1, undefined, {}, stores);
+    offSecond = sub.off;
+    sub.on();
+    trigger(() => { n++; }, undefined, stores);
+    sub.on();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(second.mock.calls[0][0].data).toBe(2);
+  });
+});
+
+describe('a subscriber error during the second pass of an async write', () => {
+  it('is logged and does not reject the returned promise', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const stores = newStores();
+    let n = 0;
+    subscribe(r => { if (r.data === 2) throw new Error('subscriber'); }, () => n, undefined, {}, stores).on();
+    await expect(trigger(async () => { n = 1; await wait(1); n = 2; }, undefined, stores)).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
   });
 });

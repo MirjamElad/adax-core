@@ -5,7 +5,6 @@
 ### Added
 
 - `clone` query option, for results that the default deep clone cannot copy.
-- `exports` field in package.json. `import` and `require` both resolve with types. Deep imports of `dist/*` and `package.json` still work.
 - CI workflow that runs typecheck, lint, tests and build on pull requests and on pushes to main.
 - `npm run typecheck` and `npm run lint` scripts, with ESLint and typescript-eslint.
 
@@ -19,7 +18,9 @@
 - Exec history keeps the latest 1000 entries (`KernelStore.execStackLimit`).
 - Exec history is recorded in the store that was triggered.
 - `addRule` warns when it is called again for the same rule with a different skip function.
-- Query result data is typed from the query function. Callbacks that annotate their own type still compile.
+- `Result` takes an optional data type, such as `Result<number>`. It is `any` by default, as before.
+- A query subscribed without params is re-run with `undefined`, as on the first run, not with `{}`.
+- After an async write, errors from queries and callbacks in the second refresh are logged, not thrown.
 - dx: a rejected promise from an async hook is handled, and `notify()` throwing no longer leaves dx unusable.
 - The npm script for publishing is `release`. It was `publish`, which npm runs after publishing.
 

@@ -1,5 +1,5 @@
 import { KernelStore, kernelStore } from './store/index';
-import { getQueryPlan } from './store/read';
+import { getQueryPlan, missedResults } from './store/read';
 import { addQuery, removeQuery, afterWrite } from './store/write';
 import { debounce, throttle, isInternal, deepEqual, deepClone } from './store/utils';
 import type { QueryOptions, Result } from "./store/type";
@@ -41,7 +41,13 @@ export const trigger = <FnType extends (x: any) => any>(
     if (typeof (written as PromiseLike<unknown> | undefined)?.then === 'function') {
       const refresh = () => {
         const next = getQueryPlan({writeFn, writeParamsObj, previousPlan: queryPlan}, stores);
-        runPass(next.computeData, next.triggerViews);
+        try {
+          runPass(next.computeData, next.triggerViews);
+        } catch (error) {
+          // Logged, not rejected: callers need not await, and a subscriber's error
+          // must not become an unhandled rejection.
+          console.error('[adax] a query or callback failed after an async write', error);
+        }
       };
       settled = Promise.resolve(written).then(refresh, (error) => {
         refresh(); // a failed write may still have changed data
@@ -62,28 +68,7 @@ export const trigger = <FnType extends (x: any) => any>(
     return settled as TriggerReturn<ReturnType<FnType>>;
   };
 
-type SubscriptionHandle<TData> = { result: Result<TData>; on: () => void; off: () => void };
-
-type Subscribe = {
-  // unannotated callbacks get the query's data type
-  <FnType extends (x: any) => any>(
-    readTrigger: (res: Result<ReturnType<FnType>>) => void,
-    readFn: FnType,
-    paramsObj?: Parameters<FnType>[0],
-    options?: QueryOptions,
-    stores?: { kernel: KernelStore }
-  ): SubscriptionHandle<ReturnType<FnType>>;
-  // callbacks that annotate another type keep compiling, as before
-  <FnType extends (x: any) => any>(
-    readTrigger: (res: Result) => void,
-    readFn: FnType,
-    paramsObj?: Parameters<FnType>[0],
-    options?: QueryOptions,
-    stores?: { kernel: KernelStore }
-  ): SubscriptionHandle<ReturnType<FnType>>;
-};
-
-export const subscribe: Subscribe = <FnType extends (x: any) => any>(
+export const subscribe = <FnType extends (x: any) => any>(
   readTrigger: (res: Result) => void,
   readFn: FnType,
   paramsObj?: Parameters<FnType>[0],
@@ -105,7 +90,7 @@ export const subscribe: Subscribe = <FnType extends (x: any) => any>(
     writeFn: undefined,
     writeParamsObj: undefined
   };
-  let _trigger: ((res: Result) => void) & { cancel?: () => void } = readTrigger;
+  let _trigger: ((res: Result) => void) & { cancel?: () => boolean } = readTrigger;
   if (effectiveOptions.debounceMs || effectiveOptions.throttleMs) {
     if (effectiveOptions.debounceMs && effectiveOptions.throttleMs) {
       throw new Error('Cannot have both debounce and throttle options for any given query')
@@ -117,11 +102,17 @@ export const subscribe: Subscribe = <FnType extends (x: any) => any>(
     }
   }
   let wasOff = false;
+  let droppedCall = false;
   // Catches up on what changed while the subscription was off.
   const refresh = () => {
+    const missed = missedResults.delete(result) || droppedCall;
+    droppedCall = false;
     if (effectiveOptions.skipInitialQuerying && !result.version) return;
     const data = readData();
-    if (stores.kernel.trackResultChanges && !effectiveOptions.hasResultChanged!(result.data, data)) return;
+    if (stores.kernel.trackResultChanges && !effectiveOptions.hasResultChanged!(result.data, data)) {
+      if (missed) _trigger(result);
+      return;
+    }
     result.prevData = result.data;
     result.data = data;
     result.version += 1;
@@ -143,7 +134,8 @@ export const subscribe: Subscribe = <FnType extends (x: any) => any>(
     }
   };  
   const off = () => {
-    _trigger.cancel?.(); // drop a debounced or throttled call that is still pending
+    // drop a debounced or throttled call that is still pending; on() makes up for it
+    droppedCall = _trigger.cancel?.() || droppedCall;
     wasOff = true;
     removeQuery({ queryFn: readFn, queryInstance: {
       // eslint-disable-next-line 
@@ -160,7 +152,7 @@ export const subscribe: Subscribe = <FnType extends (x: any) => any>(
       }
     }}, stores);
   }
-  return { result: result as Result<ReturnType<FnType>>, on, off };
+  return { result, on, off };
 };
 //TODO: Rethink useSync to be used by adax adapters (such as adax-react) instead of subscribe
 export const useSync = <FnType extends (x: any) => any>(

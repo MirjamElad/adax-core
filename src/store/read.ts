@@ -31,6 +31,8 @@ const setResult = (
 
 // Version of each result last handed to its callback.
 const deliveredVersions = new WeakMap<Result, number>();
+// Results with a change that could not be handed over because of an off().
+export const missedResults = new WeakSet<Result>();
 
 const shouldNotify = (
   stores: { kernel: KernelStore },
@@ -114,7 +116,11 @@ const addQueryToPlan = (
         deliver: () => {
           const result = queryInstance.result!;
           // unsubscribed by an earlier callback
-          if (!notify || !stores.kernel.queries.get(queryFn)?.has(queryInstance.instanceKey)) return;
+          if (!notify) return;
+          if (!stores.kernel.queries.get(queryFn)?.has(queryInstance.instanceKey)) {
+            missedResults.add(result);
+            return;
+          }
           // a nested trigger already delivered this result or a newer one
           if ((deliveredVersions.get(result) ?? 0) >= computedVersion!) return;
           deliveredVersions.set(result, result.version);
